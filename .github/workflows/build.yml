@@ -1,0 +1,253 @@
+name: Build Video Downloader APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK install
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+
+      - name: App ki files generate karo
+        run: |
+          mkdir -p app/src/main/java/com/example/vdl
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "VideoDownloader"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.vdl"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.vdl"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+                  ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              packaging { jniLibs { useLegacyPackaging = true } }
+          }
+
+          dependencies {
+              implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
+              implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:name=".App"
+                  android:label="Video Downloader"
+                  android:extractNativeLibs="true"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/vdl/App.kt <<'EOF'
+          package com.example.vdl
+
+          import android.app.Application
+          import com.yausername.ffmpeg.FFmpeg
+          import com.yausername.youtubedl_android.YoutubeDL
+
+          class App : Application() {
+              override fun onCreate() {
+                  super.onCreate()
+                  YoutubeDL.getInstance().init(this)
+                  FFmpeg.getInstance().init(this)
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/vdl/MainActivity.kt <<'EOF'
+          package com.example.vdl
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.ContentValues
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import android.widget.*
+          import com.yausername.youtubedl_android.YoutubeDL
+          import com.yausername.youtubedl_android.YoutubeDLRequest
+          import java.io.File
+          import kotlin.concurrent.thread
+
+          class MainActivity : Activity() {
+              private lateinit var urlBox: EditText
+              private lateinit var status: TextView
+              private lateinit var bar: ProgressBar
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(40, 100, 40, 40)
+                  }
+                  urlBox = EditText(this).apply { hint = "Video ka link yahan paste karein" }
+                  val checkBtn = Button(this).apply {
+                      text = "Check Qualities"
+                      setOnClickListener { checkQualities() }
+                  }
+                  val updateBtn = Button(this).apply {
+                      text = "Update Engine (yt-dlp)"
+                      setOnClickListener { updateEngine() }
+                  }
+                  bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                  status = TextView(this)
+                  listOf(urlBox, checkBtn, bar, status, updateBtn).forEach { root.addView(it) }
+                  setContentView(root)
+
+                  if (intent?.action == Intent.ACTION_SEND) {
+                      urlBox.setText(intent.getStringExtra(Intent.EXTRA_TEXT) ?: "")
+                  }
+              }
+
+              private fun setStatus(t: String) = runOnUiThread { status.text = t }
+
+              private fun checkQualities() {
+                  val url = urlBox.text.toString().trim()
+                  if (url.isEmpty()) { setStatus("Pehle link paste karein"); return }
+                  setStatus("Check ho raha hai...")
+                  thread {
+                      try {
+                          val info = YoutubeDL.getInstance().getInfo(url)
+                          val heights = info.formats
+                              ?.filter { it.height > 0 && it.vcodec != "none" }
+                              ?.map { it.height }?.distinct()?.sortedDescending()
+                              ?: emptyList()
+                          if (heights.isEmpty()) { setStatus("Koi quality nahi mili"); return@thread }
+                          runOnUiThread {
+                              status.text = info.title ?: ""
+                              AlertDialog.Builder(this)
+                                  .setTitle("Quality select karein")
+                                  .setItems(heights.map { "${it}p" }.toTypedArray()) { _, i ->
+                                      download(url, heights[i])
+                                  }.show()
+                          }
+                      } catch (e: Exception) {
+                          setStatus("Error: ${e.message}")
+                      }
+                  }
+              }
+
+              private fun download(url: String, height: Int) {
+                  setStatus("Download shuru...")
+                  thread {
+                      try {
+                          val dir = File(cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
+                          val req = YoutubeDLRequest(url).apply {
+                              addOption("-f", "bv*[height<=$height]+ba/b[height<=$height]")
+                              addOption("--merge-output-format", "mp4")
+                              addOption("-o", "${dir.absolutePath}/%(title).80s.%(ext)s")
+                          }
+                          YoutubeDL.getInstance().execute(req) { progress, _, _ ->
+                              runOnUiThread {
+                                  bar.progress = progress.toInt()
+                                  status.text = "Downloading ${progress.toInt()}%"
+                              }
+                          }
+                          dir.listFiles()?.forEach { saveToDownloads(it) }
+                          setStatus("Ho gaya! Video Downloads/VideoDownloader folder mein save hai.")
+                      } catch (e: Exception) {
+                          setStatus("Error: ${e.message}")
+                      }
+                  }
+              }
+
+              private fun saveToDownloads(f: File) {
+                  val values = ContentValues().apply {
+                      put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                      put(MediaStore.Downloads.RELATIVE_PATH, "Download/VideoDownloader")
+                  }
+                  val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                  contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+              }
+
+              private fun updateEngine() {
+                  setStatus("Update ho raha hai...")
+                  thread {
+                      try {
+                          val r = YoutubeDL.getInstance().updateYoutubeDL(this)
+                          setStatus("Update: $r")
+                      } catch (e: Exception) {
+                          setStatus("Update error: ${e.message}")
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Debug APK build karo
+        run: gradle assembleDebug --stacktrace
+
+      - name: APK upload karo
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoDownloader-apk
+          path: app/build/outputs/apk/debug/*.apk
