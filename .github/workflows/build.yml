@@ -61,8 +61,8 @@ jobs:
                   applicationId = "com.example.vdl"
                   minSdk = 29
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "1.1"
                   ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
               }
               compileOptions {
@@ -87,6 +87,7 @@ jobs:
                   android:name=".App"
                   android:label="Video Downloader"
                   android:extractNativeLibs="true"
+                  android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.DeviceDefault.Light">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -132,6 +133,8 @@ jobs:
           import com.yausername.youtubedl_android.YoutubeDL
           import com.yausername.youtubedl_android.YoutubeDLRequest
           import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
           import kotlin.concurrent.thread
 
           class MainActivity : Activity() {
@@ -139,13 +142,16 @@ jobs:
               private lateinit var status: TextView
               private lateinit var bar: ProgressBar
 
+              private val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                  "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(40, 100, 40, 40)
                   }
-                  urlBox = EditText(this).apply { hint = "Video ka link yahan paste karein" }
+                  urlBox = EditText(this).apply { hint = "Video ka link ya share text paste karein" }
                   val checkBtn = Button(this).apply {
                       text = "Check Qualities"
                       setOnClickListener { checkQualities() }
@@ -166,9 +172,14 @@ jobs:
 
               private fun setStatus(t: String) = runOnUiThread { status.text = t }
 
+              private fun extractUrl(text: String): String? {
+                  val m = Regex("https?://[^\\s]+").find(text)?.value ?: return null
+                  return m.trimEnd(',', '.', ')', '"').replace("http://", "https://")
+              }
+
               private fun checkQualities() {
-                  val url = urlBox.text.toString().trim()
-                  if (url.isEmpty()) { setStatus("Pehle link paste karein"); return }
+                  val url = extractUrl(urlBox.text.toString())
+                  if (url == null) { setStatus("Pehle link paste karein"); return }
                   setStatus("Check ho raha hai...")
                   thread {
                       try {
@@ -177,7 +188,7 @@ jobs:
                               ?.filter { it.height > 0 && it.vcodec != "none" }
                               ?.map { it.height }?.distinct()?.sortedDescending()
                               ?: emptyList()
-                          if (heights.isEmpty()) { setStatus("Koi quality nahi mili"); return@thread }
+                          if (heights.isEmpty()) throw Exception("no formats")
                           runOnUiThread {
                               status.text = info.title ?: ""
                               AlertDialog.Builder(this)
@@ -187,9 +198,88 @@ jobs:
                                   }.show()
                           }
                       } catch (e: Exception) {
-                          setStatus("Error: ${e.message}")
+                          setStatus("Engine se nahi hua, direct tarika try ho raha hai...")
+                          try {
+                              val ok = directDownload(url)
+                              setStatus(
+                                  if (ok) "Ho gaya! Video Downloads/VideoDownloader folder mein save hai."
+                                  else "Is link mein video nahi mili (shayad sirf photo post hai ya login chahiye)."
+                              )
+                          } catch (e2: Exception) {
+                              setStatus("Error: ${e2.message}")
+                          }
                       }
                   }
+              }
+
+              // Rednote jaisi sites ke liye: page se video ka asli link nikal kar download
+              private fun openFollow(start: String, referer: String? = null): HttpURLConnection {
+                  var u = start
+                  repeat(6) {
+                      val c = URL(u).openConnection() as HttpURLConnection
+                      c.instanceFollowRedirects = false
+                      c.connectTimeout = 20000
+                      c.readTimeout = 30000
+                      c.setRequestProperty("User-Agent", UA)
+                      c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                      if (referer != null) c.setRequestProperty("Referer", referer)
+                      val code = c.responseCode
+                      if (code in 300..399) {
+                          val loc = c.getHeaderField("Location") ?: return c
+                          u = if (loc.startsWith("http")) loc else URL(URL(u), loc).toString()
+                          u = u.replace("http://", "https://")
+                          c.disconnect()
+                      } else return c
+                  }
+                  throw Exception("Bohat zyada redirects")
+              }
+
+              private fun findVideoUrl(html: String): String? {
+                  val patterns = listOf(
+                      Regex("""og:video"\s+content="([^"]+)""""),
+                      Regex("""content="([^"]+)"\s+(?:name|property)="og:video""""),
+                      Regex(""""masterUrl":"([^"]+)""""),
+                      Regex(""""originVideoKey":"([^"]+)"""")
+                  )
+                  for (p in patterns) {
+                      val m = p.find(html)?.groupValues?.get(1) ?: continue
+                      var v = m.replace("\\u002F", "/").replace("&amp;", "&")
+                      if (!v.startsWith("http")) v = "https://sns-video-bd.xhscdn.com/$v"
+                      return v.replace("http://", "https://")
+                  }
+                  return null
+              }
+
+              private fun directDownload(pageUrl: String): Boolean {
+                  val c = openFollow(pageUrl)
+                  val html = c.inputStream.bufferedReader().readText()
+                  c.disconnect()
+                  val videoUrl = findVideoUrl(html) ?: return false
+
+                  val dir = File(cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
+                  val out = File(dir, "video_${System.currentTimeMillis()}.mp4")
+                  val vc = openFollow(videoUrl, "https://www.xiaohongshu.com/")
+                  val total = vc.contentLength.toLong()
+                  var done = 0L
+                  vc.inputStream.use { ins ->
+                      out.outputStream().use { os ->
+                          val buf = ByteArray(65536)
+                          while (true) {
+                              val n = ins.read(buf)
+                              if (n < 0) break
+                              os.write(buf, 0, n)
+                              done += n
+                              if (total > 0) {
+                                  val p = (done * 100 / total).toInt()
+                                  runOnUiThread { bar.progress = p; status.text = "Downloading $p%" }
+                              }
+                          }
+                      }
+                  }
+                  vc.disconnect()
+                  if (out.length() < 10000) return false
+                  saveToDownloads(out)
+                  return true
               }
 
               private fun download(url: String, height: Int) {
@@ -226,10 +316,11 @@ jobs:
               }
 
               private fun updateEngine() {
-                  setStatus("Update ho raha hai...")
+                  setStatus("Update ho raha hai (nightly)...")
                   thread {
                       try {
-                          val r = YoutubeDL.getInstance().updateYoutubeDL(this)
+                          val r = YoutubeDL.getInstance()
+                              .updateYoutubeDL(this, YoutubeDL.UpdateChannel.NIGHTLY)
                           setStatus("Update: $r")
                       } catch (e: Exception) {
                           setStatus("Update error: ${e.message}")
