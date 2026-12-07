@@ -1,4 +1,4 @@
-name: Build Video Downloader APK
+name: Build VidGrab APK
 
 on:
   push:
@@ -24,6 +24,9 @@ jobs:
       - name: App ki files generate karo
         run: |
           mkdir -p app/src/main/java/com/example/vdl
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -32,7 +35,7 @@ jobs:
           dependencyResolutionManagement {
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "VideoDownloader"
+          rootProject.name = "VidGrab"
           include(":app")
           EOF
 
@@ -61,8 +64,8 @@ jobs:
                   applicationId = "com.example.vdl"
                   minSdk = 29
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "1.1"
+                  versionCode = 4
+                  versionName = "1.3"
                   ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
               }
               compileOptions {
@@ -79,17 +82,81 @@ jobs:
           }
           EOF
 
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#4F46E5</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_arrow.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:pathData="M12,4 L12,15 M7,11 L12,16 L17,11 M5,20 L19,20"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeWidth="2.4"
+                  android:strokeLineCap="round"
+                  android:strokeLineJoin="round" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <group
+                  android:translateX="30"
+                  android:translateY="30"
+                  android:scaleX="2"
+                  android:scaleY="2">
+                  <path
+                      android:pathData="M12,4 L12,15 M7,11 L12,16 L17,11 M5,20 L19,20"
+                      android:strokeColor="#FFFFFF"
+                      android:strokeWidth="2.4"
+                      android:strokeLineCap="round"
+                      android:strokeLineJoin="round" />
+              </group>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
               <application
                   android:name=".App"
-                  android:label="Video Downloader"
+                  android:label="VidGrab"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
                   android:extractNativeLibs="true"
                   android:usesCleartextTraffic="true"
-                  android:theme="@android:style/Theme.DeviceDefault.Light">
-                  <activity android:name=".MainActivity" android:exported="true">
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -100,6 +167,23 @@ jobs:
                           <data android:mimeType="text/plain" />
                       </intent-filter>
                   </activity>
+
+                  <activity
+                      android:name=".ClipActivity"
+                      android:exported="false"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+                      android:excludeFromRecents="true"
+                      android:noHistory="true"
+                      android:taskAffinity="" />
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="floating_downloader_panel" />
+                  </service>
               </application>
           </manifest>
           EOF
@@ -120,99 +204,63 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/java/com/example/vdl/MainActivity.kt <<'EOF'
+          cat > app/src/main/java/com/example/vdl/Engine.kt <<'EOF'
           package com.example.vdl
 
-          import android.app.Activity
-          import android.app.AlertDialog
           import android.content.ContentValues
-          import android.content.Intent
-          import android.os.Bundle
+          import android.content.Context
           import android.provider.MediaStore
-          import android.widget.*
           import com.yausername.youtubedl_android.YoutubeDL
           import com.yausername.youtubedl_android.YoutubeDLRequest
           import java.io.File
           import java.net.HttpURLConnection
           import java.net.URL
-          import kotlin.concurrent.thread
 
-          class MainActivity : Activity() {
-              private lateinit var urlBox: EditText
-              private lateinit var status: TextView
-              private lateinit var bar: ProgressBar
-
-              private val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+          object Engine {
+              private const val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
                   "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(40, 100, 40, 40)
-                  }
-                  urlBox = EditText(this).apply { hint = "Video ka link ya share text paste karein" }
-                  val checkBtn = Button(this).apply {
-                      text = "Check Qualities"
-                      setOnClickListener { checkQualities() }
-                  }
-                  val updateBtn = Button(this).apply {
-                      text = "Update Engine (yt-dlp)"
-                      setOnClickListener { updateEngine() }
-                  }
-                  bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-                  status = TextView(this)
-                  listOf(urlBox, checkBtn, bar, status, updateBtn).forEach { root.addView(it) }
-                  setContentView(root)
+              class Info(val title: String?, val heights: List<Int>)
 
-                  if (intent?.action == Intent.ACTION_SEND) {
-                      urlBox.setText(intent.getStringExtra(Intent.EXTRA_TEXT) ?: "")
-                  }
-              }
-
-              private fun setStatus(t: String) = runOnUiThread { status.text = t }
-
-              private fun extractUrl(text: String): String? {
+              fun extractUrl(text: String): String? {
                   val m = Regex("https?://[^\\s]+").find(text)?.value ?: return null
                   return m.trimEnd(',', '.', ')', '"').replace("http://", "https://")
               }
 
-              private fun checkQualities() {
-                  val url = extractUrl(urlBox.text.toString())
-                  if (url == null) { setStatus("Pehle link paste karein"); return }
-                  setStatus("Check ho raha hai...")
-                  thread {
-                      try {
-                          val info = YoutubeDL.getInstance().getInfo(url)
-                          val heights = info.formats
-                              ?.filter { it.height > 0 && it.vcodec != "none" }
-                              ?.map { it.height }?.distinct()?.sortedDescending()
-                              ?: emptyList()
-                          if (heights.isEmpty()) throw Exception("no formats")
-                          runOnUiThread {
-                              status.text = info.title ?: ""
-                              AlertDialog.Builder(this)
-                                  .setTitle("Quality select karein")
-                                  .setItems(heights.map { "${it}p" }.toTypedArray()) { _, i ->
-                                      download(url, heights[i])
-                                  }.show()
-                          }
-                      } catch (e: Exception) {
-                          setStatus("Engine se nahi hua, direct tarika try ho raha hai...")
-                          try {
-                              val ok = directDownload(url)
-                              setStatus(
-                                  if (ok) "Ho gaya! Video Downloads/VideoDownloader folder mein save hai."
-                                  else "Is link mein video nahi mili (shayad sirf photo post hai ya login chahiye)."
-                              )
-                          } catch (e2: Exception) {
-                              setStatus("Error: ${e2.message}")
-                          }
-                      }
+              fun fetchInfo(url: String): Info {
+                  val info = YoutubeDL.getInstance().getInfo(url)
+                  val heights = info.formats
+                      ?.filter { it.height > 0 && it.vcodec != "none" }
+                      ?.map { it.height }?.distinct()?.sortedDescending()
+                      ?: emptyList()
+                  if (heights.isEmpty()) throw Exception("no formats")
+                  return Info(info.title, heights)
+              }
+
+              fun download(ctx: Context, url: String, height: Int, onProgress: (Int) -> Unit) {
+                  val dir = File(ctx.cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
+                  val req = YoutubeDLRequest(url).apply {
+                      addOption("-f", "bv*[height<=$height]+ba/b[height<=$height]")
+                      addOption("--merge-output-format", "mp4")
+                      addOption("-o", "${dir.absolutePath}/%(title).80s.%(ext)s")
+                  }
+                  YoutubeDL.getInstance().execute(req) { progress, _, _ ->
+                      onProgress(progress.toInt().coerceIn(0, 100))
+                  }
+                  dir.listFiles()?.forEach { saveToDownloads(ctx, it) }
+              }
+
+              fun saveToDownloads(ctx: Context, f: File) {
+                  val values = ContentValues().apply {
+                      put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                      put(MediaStore.Downloads.RELATIVE_PATH, "Download/VidGrab")
+                  }
+                  val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                  ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                      f.inputStream().use { it.copyTo(out) }
                   }
               }
 
-              // Rednote jaisi sites ke liye: page se video ka asli link nikal kar download
               private fun openFollow(start: String, referer: String? = null): HttpURLConnection {
                   var u = start
                   repeat(6) {
@@ -236,10 +284,10 @@ jobs:
 
               private fun findVideoUrl(html: String): String? {
                   val patterns = listOf(
-                      Regex("""og:video"\s+content="([^"]+)""""),
-                      Regex("""content="([^"]+)"\s+(?:name|property)="og:video""""),
-                      Regex(""""masterUrl":"([^"]+)""""),
-                      Regex(""""originVideoKey":"([^"]+)"""")
+                      Regex("og:video\"\\s+content=\"([^\"]+)\""),
+                      Regex("content=\"([^\"]+)\"\\s+(?:name|property)=\"og:video\""),
+                      Regex("\"masterUrl\":\"([^\"]+)\""),
+                      Regex("\"originVideoKey\":\"([^\"]+)\"")
                   )
                   for (p in patterns) {
                       val m = p.find(html)?.groupValues?.get(1) ?: continue
@@ -250,17 +298,19 @@ jobs:
                   return null
               }
 
-              private fun directDownload(pageUrl: String): Boolean {
+              // Rednote jaisi sites ke liye: page se video ka asli link nikal kar download
+              fun directDownload(ctx: Context, pageUrl: String, onProgress: (Int) -> Unit): Boolean {
                   val c = openFollow(pageUrl)
                   val html = c.inputStream.bufferedReader().readText()
                   c.disconnect()
                   val videoUrl = findVideoUrl(html) ?: return false
 
-                  val dir = File(cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
+                  val dir = File(ctx.cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
                   val out = File(dir, "video_${System.currentTimeMillis()}.mp4")
                   val vc = openFollow(videoUrl, "https://www.xiaohongshu.com/")
                   val total = vc.contentLength.toLong()
                   var done = 0L
+                  onProgress(0)
                   vc.inputStream.use { ins ->
                       out.outputStream().use { os ->
                           val buf = ByteArray(65536)
@@ -269,61 +319,800 @@ jobs:
                               if (n < 0) break
                               os.write(buf, 0, n)
                               done += n
-                              if (total > 0) {
-                                  val p = (done * 100 / total).toInt()
-                                  runOnUiThread { bar.progress = p; status.text = "Downloading $p%" }
-                              }
+                              if (total > 0) onProgress((done * 100 / total).toInt())
                           }
                       }
                   }
                   vc.disconnect()
                   if (out.length() < 10000) return false
-                  saveToDownloads(out)
+                  saveToDownloads(ctx, out)
                   return true
               }
+          }
+          EOF
 
-              private fun download(url: String, height: Int) {
-                  setStatus("Download shuru...")
-                  thread {
-                      try {
-                          val dir = File(cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
-                          val req = YoutubeDLRequest(url).apply {
-                              addOption("-f", "bv*[height<=$height]+ba/b[height<=$height]")
-                              addOption("--merge-output-format", "mp4")
-                              addOption("-o", "${dir.absolutePath}/%(title).80s.%(ext)s")
+          cat > app/src/main/java/com/example/vdl/ClipActivity.kt <<'EOF'
+          package com.example.vdl
+
+          import android.app.Activity
+          import android.content.ClipboardManager
+
+          // Chhoti transparent activity: sirf clipboard parhti hai aur foran band ho jati hai
+          class ClipActivity : Activity() {
+              private var done = false
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (hasFocus && !done) {
+                      done = true
+                      val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                      val t = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                          ?.getItemAt(0)?.coerceToText(this)?.toString()
+                      OverlayService.onClipboard(t)
+                      finish()
+                      overridePendingTransition(0, 0)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/vdl/OverlayService.kt <<'EOF'
+          package com.example.vdl
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.res.ColorStateList
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.Icon
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.text.TextUtils
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.FrameLayout
+          import android.widget.GridLayout
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.TextView
+          import kotlin.concurrent.thread
+          import kotlin.math.abs
+          import kotlin.math.max
+
+          class OverlayService : Service() {
+
+              companion object {
+                  @Volatile var instance: OverlayService? = null
+                  fun onClipboard(text: String?) { instance?.handleClip(text) }
+              }
+
+              private val cPrimary = Color.parseColor("#4F46E5")
+              private val cText = Color.parseColor("#1F2433")
+              private val cGray = Color.parseColor("#6B7280")
+              private val cGreen = Color.parseColor("#16A34A")
+              private val cRed = Color.parseColor("#DC2626")
+              private val cField = Color.parseColor("#F1F3F9")
+
+              private lateinit var wm: WindowManager
+              private lateinit var handle: View
+              private lateinit var panel: View
+              private lateinit var handleLp: WindowManager.LayoutParams
+              private lateinit var panelLp: WindowManager.LayoutParams
+              private lateinit var linkText: TextView
+              private lateinit var statusText: TextView
+              private lateinit var bar: ProgressBar
+              private lateinit var qualityWrap: LinearLayout
+              private lateinit var qualityGrid: GridLayout
+
+              private val main = Handler(Looper.getMainLooper())
+              private var link: String? = null
+              private var expanded = false
+              private var busy = false
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun ui(block: () -> Unit) { main.post { block() } }
+
+              private fun shape(color: Int, radius: Int, stroke: Int? = null) =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      cornerRadius = dp(radius).toFloat()
+                      if (stroke != null) setStroke(dp(1), stroke)
+                  }
+
+              private fun btn(label: String, filled: Boolean, onClick: () -> Unit) =
+                  Button(this).apply {
+                      text = label
+                      isAllCaps = false
+                      textSize = 15f
+                      typeface = Typeface.DEFAULT_BOLD
+                      minHeight = 0
+                      minimumHeight = 0
+                      stateListAnimator = null
+                      setTextColor(if (filled) Color.WHITE else cText)
+                      background = if (filled) shape(cPrimary, 12)
+                      else shape(Color.WHITE, 12, Color.parseColor("#D1D5DB"))
+                      setOnClickListener { onClick() }
+                  }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
+                  return START_STICKY
+              }
+
+              override fun onCreate() {
+                  super.onCreate()
+                  instance = this
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  startAsForeground()
+                  buildHandle()
+                  buildPanel()
+                  wm.addView(handle, handleLp)
+              }
+
+              override fun onDestroy() {
+                  instance = null
+                  try { wm.removeView(handle) } catch (_: Exception) {}
+                  try { wm.removeView(panel) } catch (_: Exception) {}
+                  super.onDestroy()
+              }
+
+              private fun startAsForeground() {
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  nm.createNotificationChannel(
+                      NotificationChannel("panel", "VidGrab Panel", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val stop = PendingIntent.getService(
+                      this, 0, Intent(this, OverlayService::class.java).setAction("STOP"),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val action = Notification.Action.Builder(
+                      Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                      "Band karein", stop
+                  ).build()
+                  val n = Notification.Builder(this, "panel")
+                      .setContentTitle("VidGrab panel chal raha hai")
+                      .setContentText("Screen ke kinare wale tab par tap karein")
+                      .setSmallIcon(android.R.drawable.stat_sys_download)
+                      .addAction(action)
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, 1073741824) // FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              private fun overlayType() = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+
+              // ---------- Side tab (band haalat) ----------
+              private fun buildHandle() {
+                  val r = dp(16).toFloat()
+                  val bg = GradientDrawable().apply {
+                      setColor(cPrimary)
+                      cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+                  }
+                  val frame = FrameLayout(this).apply {
+                      background = bg
+                      alpha = 0.93f
+                      addView(ImageView(this@OverlayService).apply {
+                          setImageResource(R.drawable.ic_arrow)
+                          layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+                      })
+                  }
+                  handle = frame
+                  handleLp = WindowManager.LayoutParams(
+                      dp(46), dp(60), overlayType(),
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  ).apply { gravity = Gravity.END or Gravity.TOP; y = dp(260) }
+
+                  var startY = 0
+                  var touchY = 0f
+                  var moved = false
+                  handle.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              startY = handleLp.y; touchY = e.rawY; moved = false; true
                           }
-                          YoutubeDL.getInstance().execute(req) { progress, _, _ ->
-                              runOnUiThread {
-                                  bar.progress = progress.toInt()
-                                  status.text = "Downloading ${progress.toInt()}%"
+                          MotionEvent.ACTION_MOVE -> {
+                              val d = (e.rawY - touchY).toInt()
+                              if (abs(d) > dp(6)) moved = true
+                              if (moved) {
+                                  handleLp.y = max(0, startY + d)
+                                  wm.updateViewLayout(handle, handleLp)
                               }
+                              true
                           }
-                          dir.listFiles()?.forEach { saveToDownloads(it) }
-                          setStatus("Ho gaya! Video Downloads/VideoDownloader folder mein save hai.")
-                      } catch (e: Exception) {
-                          setStatus("Error: ${e.message}")
+                          MotionEvent.ACTION_UP -> { if (!moved) expand(); true }
+                          else -> false
                       }
                   }
               }
 
-              private fun saveToDownloads(f: File) {
-                  val values = ContentValues().apply {
-                      put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-                      put(MediaStore.Downloads.RELATIVE_PATH, "Download/VideoDownloader")
+              // ---------- Khula hua panel ----------
+              private fun buildPanel() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(10))
+                      background = shape(Color.WHITE, 20, Color.parseColor("#E5E7EB"))
                   }
-                  val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
-                  contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+
+                  // header: logo + naam + band
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  header.addView(ImageView(this).apply {
+                      setImageResource(R.drawable.ic_arrow)
+                      background = shape(cPrimary, 12)
+                      setPadding(dp(8), dp(8), dp(8), dp(8))
+                      layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                  })
+                  header.addView(TextView(this).apply {
+                      text = "VidGrab"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cText)
+                      setPadding(dp(10), 0, 0, 0)
+                      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                  })
+                  header.addView(TextView(this).apply {
+                      text = "✕"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                      setTextColor(cGray)
+                      setPadding(dp(10), dp(4), dp(4), dp(4))
+                      setOnClickListener { collapse() }
+                  })
+                  root.addView(header)
+
+                  linkText = TextView(this).apply {
+                      text = "Link abhi nahi mila"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                      setTextColor(cGray)
+                      maxLines = 2
+                      ellipsize = TextUtils.TruncateAt.END
+                      background = shape(cField, 12)
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(12) }
+                  }
+                  root.addView(linkText)
+
+                  statusText = TextView(this).apply {
+                      text = "Video app mein Share → Copy link karein."
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                      setTextColor(cGray)
+                      setPadding(0, dp(8), 0, 0)
+                  }
+                  root.addView(statusText)
+
+                  bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 100
+                      visibility = View.GONE
+                      progressTintList = ColorStateList.valueOf(cPrimary)
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(8)
+                      ).apply { topMargin = dp(8) }
+                  }
+                  root.addView(bar)
+
+                  // quality chunnay
+                  qualityWrap = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      visibility = View.GONE
+                      setPadding(0, dp(10), 0, 0)
+                  }
+                  qualityWrap.addView(TextView(this).apply {
+                      text = "Kis quality mein download karni hai?"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cText)
+                  })
+                  qualityGrid = GridLayout(this).apply { columnCount = 3 }
+                  qualityWrap.addView(qualityGrid)
+                  root.addView(qualityWrap)
+
+                  val dl = btn("Download", true) { onDownload() }
+                  dl.layoutParams = LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+                  ).apply { topMargin = dp(12) }
+                  root.addView(dl)
+
+                  // neeche chhotay options
+                  val row = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setPadding(0, dp(6), 0, 0)
+                  }
+                  row.addView(TextView(this).apply {
+                      text = "Link dobara lein"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cPrimary)
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(8), 0, dp(8))
+                      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                      setOnClickListener { requestClip() }
+                  })
+                  row.addView(TextView(this).apply {
+                      text = "Panel band karein"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cRed)
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(8), 0, dp(8))
+                      layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                      setOnClickListener { stopSelf() }
+                  })
+                  root.addView(row)
+
+                  panel = root
+                  panelLp = WindowManager.LayoutParams(
+                      dp(290), ViewGroup.LayoutParams.WRAP_CONTENT, overlayType(),
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  ).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; x = dp(8) }
+              }
+
+              private fun expand() {
+                  if (expanded) return
+                  expanded = true
+                  try { wm.removeView(handle) } catch (_: Exception) {}
+                  wm.addView(panel, panelLp)
+                  requestClip()
+              }
+
+              private fun collapse() {
+                  if (!expanded) return
+                  expanded = false
+                  try { wm.removeView(panel) } catch (_: Exception) {}
+                  wm.addView(handle, handleLp)
+              }
+
+              private fun requestClip() {
+                  val i = Intent(this, ClipActivity::class.java)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                  startActivity(i)
+              }
+
+              fun handleClip(text: String?) {
+                  ui {
+                      val u = text?.let { Engine.extractUrl(it) }
+                      if (u != null) {
+                          link = u
+                          linkText.text = u
+                          linkText.setTextColor(cText)
+                          qualityWrap.visibility = View.GONE
+                          setStatus("Link mil gaya. Download dabayein.", 0)
+                      } else if (link == null) {
+                          setStatus("Clipboard mein link nahi. Video app mein Share → Copy link karein, phir 'Link dobara lein' dabayein.", 2)
+                      }
+                  }
+              }
+
+              private fun setStatus(t: String, kind: Int) {
+                  statusText.text = t
+                  statusText.setTextColor(when (kind) { 1 -> cGreen; 2 -> cRed; else -> cGray })
+              }
+
+              private fun setProgress(p: Int?) {
+                  if (p == null) bar.visibility = View.GONE
+                  else { bar.visibility = View.VISIBLE; bar.progress = p }
+              }
+
+              private fun onDownload() {
+                  val u = link
+                  if (u == null) {
+                      setStatus("Pehle video ka link copy karein, phir 'Link dobara lein' dabayein.", 2)
+                      return
+                  }
+                  if (busy) return
+                  busy = true
+                  qualityWrap.visibility = View.GONE
+                  setStatus("Qualities check ho rahi hain...", 0)
+                  thread {
+                      try {
+                          val info = Engine.fetchInfo(u)
+                          ui { busy = false; showQualities(u, info) }
+                      } catch (e: Exception) {
+                          try {
+                              ui { setStatus("Direct tarika try ho raha hai...", 0) }
+                              val ok = Engine.directDownload(applicationContext, u) { p ->
+                                  ui { setProgress(p); setStatus("Downloading $p%", 0) }
+                              }
+                              ui {
+                                  setProgress(null); busy = false
+                                  if (ok) setStatus("Ho gaya! Downloads/VidGrab mein save hai.", 1)
+                                  else setStatus("Is link mein video nahi mili (photo post ya login chahiye).", 2)
+                              }
+                          } catch (e2: Exception) {
+                              ui { setProgress(null); busy = false; setStatus("Error: ${e2.message}", 2) }
+                          }
+                      }
+                  }
+              }
+
+              private fun showQualities(url: String, info: Engine.Info) {
+                  setStatus(info.title ?: "Quality chunein", 0)
+                  qualityGrid.removeAllViews()
+                  info.heights.take(9).forEach { h ->
+                      val b = btn("${h}p", false) { startDownload(url, h) }
+                      b.layoutParams = GridLayout.LayoutParams().apply {
+                          width = dp(80); height = dp(42)
+                          setMargins(dp(3), dp(4), dp(3), dp(0))
+                      }
+                      qualityGrid.addView(b)
+                  }
+                  qualityWrap.visibility = View.VISIBLE
+              }
+
+              private fun startDownload(url: String, height: Int) {
+                  if (busy) return
+                  busy = true
+                  qualityWrap.visibility = View.GONE
+                  setStatus("${height}p download shuru...", 0)
+                  setProgress(0)
+                  thread {
+                      try {
+                          Engine.download(applicationContext, url, height) { p ->
+                              ui { setProgress(p); setStatus("Downloading $p%", 0) }
+                          }
+                          ui { setProgress(null); busy = false; setStatus("Ho gaya! Downloads/VidGrab mein save hai.", 1) }
+                      } catch (e: Exception) {
+                          ui { setProgress(null); busy = false; setStatus("Error: ${e.message}", 2) }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/vdl/MainActivity.kt <<'EOF'
+          package com.example.vdl
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.ClipboardManager
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.content.res.ColorStateList
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.RippleDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.*
+          import com.yausername.youtubedl_android.YoutubeDL
+          import kotlin.concurrent.thread
+
+          class MainActivity : Activity() {
+              private lateinit var urlBox: EditText
+              private lateinit var status: TextView
+              private lateinit var bar: ProgressBar
+
+              private val cBg = Color.parseColor("#F4F6FB")
+              private val cPrimary = Color.parseColor("#4F46E5")
+              private val cText = Color.parseColor("#1F2433")
+              private val cGray = Color.parseColor("#6B7280")
+              private val cGreen = Color.parseColor("#16A34A")
+              private val cRed = Color.parseColor("#DC2626")
+              private val cField = Color.parseColor("#F1F3F9")
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun shape(color: Int, radius: Int, stroke: Int? = null) =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      cornerRadius = dp(radius).toFloat()
+                      if (stroke != null) setStroke(dp(1), stroke)
+                  }
+
+              private fun makeButton(label: String, filled: Boolean, onClick: () -> Unit): Button =
+                  Button(this).apply {
+                      text = label
+                      isAllCaps = false
+                      textSize = 16f
+                      typeface = Typeface.DEFAULT_BOLD
+                      minHeight = dp(52)
+                      minimumHeight = dp(52)
+                      stateListAnimator = null
+                      val base = if (filled) shape(cPrimary, 14) else shape(Color.WHITE, 14, Color.parseColor("#D1D5DB"))
+                      setTextColor(if (filled) Color.WHITE else cText)
+                      background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#33000000")), base, null)
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun card(): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  setPadding(dp(16), dp(16), dp(16), dp(16))
+                  background = shape(Color.WHITE, 20)
+                  elevation = dp(2).toFloat()
+                  layoutParams = LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply { topMargin = dp(16) }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = cBg
+                  window.navigationBarColor = cBg
+                  @Suppress("DEPRECATION")
+                  window.decorView.systemUiVisibility =
+                      View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(28), dp(20), dp(24))
+                  }
+
+                  // Header: logo + naam
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  header.addView(ImageView(this).apply {
+                      setImageResource(R.drawable.ic_arrow)
+                      background = shape(cPrimary, 16)
+                      setPadding(dp(11), dp(11), dp(11), dp(11))
+                      layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+                  })
+                  val titles = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(12), 0, 0, 0)
+                  }
+                  titles.addView(TextView(this).apply {
+                      text = "VidGrab"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cText)
+                  })
+                  titles.addView(TextView(this).apply {
+                      text = "Kisi bhi link se video download karein"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                      setTextColor(cGray)
+                  })
+                  header.addView(titles)
+                  root.addView(header)
+
+                  // Floating panel card
+                  val panelCard = card()
+                  panelCard.addView(TextView(this).apply {
+                      text = "FLOATING PANEL"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cGray)
+                      letterSpacing = 0.08f
+                  })
+                  panelCard.addView(TextView(this).apply {
+                      text = "Kisi bhi app ke oopar side tab dikhayen. Video ka link copy karein, tab par tap karein aur download dabayein."
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                      setTextColor(cText)
+                      setPadding(0, dp(8), 0, dp(12))
+                  })
+                  panelCard.addView(makeButton("Floating Panel chalayein", true) { startPanel() })
+                  root.addView(panelCard)
+
+                  // Link card
+                  val linkCard = card()
+                  linkCard.addView(TextView(this).apply {
+                      text = "VIDEO LINK"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cGray)
+                      letterSpacing = 0.08f
+                  })
+                  urlBox = EditText(this).apply {
+                      hint = "Link ya share text yahan paste karein"
+                      setHintTextColor(Color.parseColor("#9CA3AF"))
+                      setTextColor(cText)
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                      background = shape(cField, 14)
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                      minLines = 2
+                      maxLines = 4
+                      gravity = Gravity.TOP or Gravity.START
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(8) }
+                  }
+                  linkCard.addView(urlBox)
+
+                  val row = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(12) }
+                  }
+                  val pasteBtn = makeButton("Paste", false) { pasteFromClipboard() }
+                  val clearBtn = makeButton("Clear", false) { urlBox.setText(""); setStatus("", 0) }
+                  pasteBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                      .apply { rightMargin = dp(6) }
+                  clearBtn.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                      .apply { leftMargin = dp(6) }
+                  row.addView(pasteBtn)
+                  row.addView(clearBtn)
+                  linkCard.addView(row)
+
+                  val checkBtn = makeButton("Check Qualities", true) { checkQualities() }
+                  checkBtn.layoutParams = LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply { topMargin = dp(12) }
+                  linkCard.addView(checkBtn)
+                  root.addView(linkCard)
+
+                  // Status card
+                  val statusCard = card()
+                  bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 100
+                      visibility = View.GONE
+                      progressTintList = ColorStateList.valueOf(cPrimary)
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(8)
+                      ).apply { bottomMargin = dp(10) }
+                  }
+                  status = TextView(this).apply {
+                      text = "Link paste karein aur Check Qualities dabayein."
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                      setTextColor(cGray)
+                  }
+                  statusCard.addView(bar)
+                  statusCard.addView(status)
+                  root.addView(statusCard)
+
+                  root.addView(TextView(this).apply {
+                      text = "Save hota hai: Downloads/VidGrab"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                      setTextColor(cGray)
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(16), 0, 0)
+                  })
+                  root.addView(TextView(this).apply {
+                      text = "Engine update karein (yt-dlp)"
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(cPrimary)
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(12), 0, dp(12))
+                      setOnClickListener { updateEngine() }
+                  })
+
+                  val scroll = ScrollView(this).apply {
+                      setBackgroundColor(cBg)
+                      isFillViewport = true
+                      addView(root)
+                  }
+                  setContentView(scroll)
+
+                  if (intent?.action == Intent.ACTION_SEND) {
+                      urlBox.setText(intent.getStringExtra(Intent.EXTRA_TEXT) ?: "")
+                  }
+              }
+
+              private fun startPanel() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(
+                          this,
+                          "VidGrab ke liye 'Display over other apps' allow karein, phir wapas aa kar dobara dabayein",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                      return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+                  startForegroundService(Intent(this, OverlayService::class.java))
+                  Toast.makeText(this, "Panel chal gaya. Screen ke right kinare par tab dekhein.", Toast.LENGTH_LONG).show()
+                  moveTaskToBack(true)
+              }
+
+              private fun pasteFromClipboard() {
+                  val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                  val t = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                      ?.getItemAt(0)?.coerceToText(this)?.toString()
+                  if (t.isNullOrBlank()) setStatus("Clipboard khali hai", 2)
+                  else { urlBox.setText(t); setStatus("Link paste ho gaya", 0) }
+              }
+
+              // kind: 0 = normal, 1 = kamyab, 2 = error
+              private fun setStatus(t: String, kind: Int = 0) = runOnUiThread {
+                  status.text = t
+                  status.setTextColor(when (kind) { 1 -> cGreen; 2 -> cRed; else -> cGray })
+              }
+
+              private fun setProgress(p: Int?) = runOnUiThread {
+                  if (p == null) bar.visibility = View.GONE
+                  else { bar.visibility = View.VISIBLE; bar.progress = p }
+              }
+
+              private fun checkQualities() {
+                  val url = Engine.extractUrl(urlBox.text.toString())
+                  if (url == null) { setStatus("Pehle link paste karein", 2); return }
+                  setProgress(null)
+                  setStatus("Check ho raha hai...", 0)
+                  thread {
+                      try {
+                          val info = Engine.fetchInfo(url)
+                          runOnUiThread {
+                              status.text = info.title ?: ""
+                              status.setTextColor(cText)
+                              AlertDialog.Builder(this)
+                                  .setTitle("Quality select karein")
+                                  .setItems(info.heights.map { "${it}p" }.toTypedArray()) { _, i ->
+                                      download(url, info.heights[i])
+                                  }.show()
+                          }
+                      } catch (e: Exception) {
+                          setStatus("Engine se nahi hua, direct tarika try ho raha hai...", 0)
+                          try {
+                              val ok = Engine.directDownload(applicationContext, url) { p ->
+                                  setProgress(p); setStatus("Downloading $p%", 0)
+                              }
+                              if (ok) setStatus("Ho gaya! Video Downloads/VidGrab mein save hai.", 1)
+                              else setStatus("Is link mein video nahi mili (shayad sirf photo post hai ya login chahiye).", 2)
+                          } catch (e2: Exception) {
+                              setStatus("Error: ${e2.message}", 2)
+                          }
+                          setProgress(null)
+                      }
+                  }
+              }
+
+              private fun download(url: String, height: Int) {
+                  setStatus("Download shuru...", 0)
+                  setProgress(0)
+                  thread {
+                      try {
+                          Engine.download(applicationContext, url, height) { p ->
+                              setProgress(p); setStatus("Downloading $p%", 0)
+                          }
+                          setStatus("Ho gaya! Video Downloads/VidGrab mein save hai.", 1)
+                      } catch (e: Exception) {
+                          setStatus("Error: ${e.message}", 2)
+                      }
+                      setProgress(null)
+                  }
               }
 
               private fun updateEngine() {
-                  setStatus("Update ho raha hai (nightly)...")
+                  setStatus("Update ho raha hai (nightly)...", 0)
                   thread {
                       try {
                           val r = YoutubeDL.getInstance()
                               .updateYoutubeDL(this, YoutubeDL.UpdateChannel.NIGHTLY)
-                          setStatus("Update: $r")
+                          setStatus("Update: $r", 1)
                       } catch (e: Exception) {
-                          setStatus("Update error: ${e.message}")
+                          setStatus("Update error: ${e.message}", 2)
                       }
                   }
               }
@@ -340,5 +1129,5 @@ jobs:
       - name: APK upload karo
         uses: actions/upload-artifact@v4
         with:
-          name: VideoDownloader-apk
+          name: VidGrab-apk
           path: app/build/outputs/apk/debug/*.apk
